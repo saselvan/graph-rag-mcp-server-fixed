@@ -4,11 +4,14 @@ import json
 import frontmatter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Dict, List, Tuple, Any
+from typing import Iterable, Dict, List, Tuple, Any, Optional
 from pydantic import BaseModel
 
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]]+)\]\]")
 TAG_PATTERN = re.compile(r"(#\w[\w/-]+)")
+
+# Folders to exclude from indexing (high-volume, low-signal content)
+EXCLUDE_FOLDERS = {'Sessions', 'tools', '.obsidian', '.trash'}
 
 class NoteDoc(BaseModel):
     """A document representing a parsed note with metadata."""
@@ -21,12 +24,15 @@ class NoteDoc(BaseModel):
     meta: Dict[str, Any]
     frontmatter: Dict[str, Any]
 
-def discover_files(vaults: Iterable[Path], supported_extensions: List[str]) -> Iterable[Path]:
+def discover_files(vaults: Iterable[Path], supported_extensions: List[str]) -> Iterable[Tuple[Path, Path]]:
+    """Yield (vault_root, file_path) tuples for all supported files in vaults."""
     for root in vaults:
         for p in root.rglob("*"):
             if p.suffix.lower() in {ext.lower() for ext in supported_extensions}:
                 if not any(part.startswith('.') for part in p.parts):
-                    yield p
+                    if any(part in EXCLUDE_FOLDERS for part in p.parts):
+                        continue
+                    yield (root, p)
 
 def is_protected_test_content(path: Path) -> bool:
     """Return True if the path is within a test environment folder.
@@ -72,26 +78,31 @@ def load_text(path: Path) -> Tuple[str, Dict]:
         except Exception:
             return path.stem, {}
 
-def parse_note(path: Path) -> NoteDoc:
+def parse_note(path: Path, vault_root: Optional[Path] = None) -> NoteDoc:
     raw_text, frontmatter_data = load_text(path)
-    
+
     links = WIKILINK_PATTERN.findall(raw_text)
     tags_from_content = [t.strip("#") for t in TAG_PATTERN.findall(raw_text)]
     tags_from_frontmatter = frontmatter_data.get("tags", [])
-    
+
     if isinstance(tags_from_frontmatter, str):
         tags_from_frontmatter = [tags_from_frontmatter]
     elif not isinstance(tags_from_frontmatter, list):
         tags_from_frontmatter = []
-    
+
     all_tags = sorted(set(tags_from_content + tags_from_frontmatter))
-    
+
     # Ensure title is never None
     title = frontmatter_data.get("title") or path.stem or "Untitled"
     if not isinstance(title, str):
         title = str(title) if title is not None else "Untitled"
-    
-    nid = str(path.relative_to(path.parents[len(path.parents)-1])).replace("\\", "/")
+
+    # Compute vault-relative ID for wiki-link matching
+    if vault_root is not None:
+        nid = str(path.relative_to(vault_root)).replace("\\", "/")
+    else:
+        # Fallback: use full path from filesystem root (legacy behavior)
+        nid = str(path.relative_to(path.parents[len(path.parents)-1])).replace("\\", "/")
     
     # Convert tags list to comma-separated string for ChromaDB compatibility
     meta: Dict[str, Any] = {
@@ -189,30 +200,54 @@ def extract_backlinks(note: NoteDoc, all_notes: Dict[str, NoteDoc]) -> List[str]
     backlinks = []
     note_title = note.title.lower() if note.title else ""
     note_stem = note.path.stem.lower()
-    
+    # Note.id is vault-relative path (e.g., "Me/goals.md")
+    note_id_no_ext = note.id.rsplit('.', 1)[0].lower()
+
     for other_note in all_notes.values():
         if other_note.id == note.id:
             continue
-            
+
         for link in other_note.links:
-            link_lower = link.lower()
-            if link_lower == note_title or link_lower == note_stem:
+            # Strip alias (|display text) and heading (#section) from link
+            link_clean = link.split('|')[0].split('#')[0]
+            link_lower = link_clean.lower()
+            # Handle links that include .md extension
+            link_no_ext = link_lower[:-3] if link_lower.endswith('.md') else link_lower
+
+            if (link_lower == note_title or
+                link_no_ext == note_title or
+                link_lower == note_stem or
+                link_no_ext == note_stem or
+                link_lower == note_id_no_ext or
+                link_no_ext == note_id_no_ext):
                 backlinks.append(other_note.id)
                 break
-    
+
     return backlinks
 
 def resolve_links(note: NoteDoc, all_notes: Dict[str, NoteDoc]) -> List[str]:
     resolved = []
-    
+
     for link in note.links:
-        link_lower: str = link.lower()
-        
+        # Strip alias (|display text) and heading (#section) from link
+        link_clean = link.split('|')[0].split('#')[0]
+        link_lower: str = link_clean.lower()
+        # Also handle links that include .md extension (e.g., [[build-guide.md]])
+        link_no_ext: str = link_lower[:-3] if link_lower.endswith('.md') else link_lower
+
         for other_note in all_notes.values():
             other_title: str = other_note.title.lower() if other_note.title else ""
-            if (other_title == link_lower or 
-                other_note.path.stem.lower() == link_lower):
+            other_stem: str = other_note.path.stem.lower()
+            # Note.id is vault-relative path (e.g., "Me/goals.md")
+            other_id_no_ext: str = other_note.id.rsplit('.', 1)[0].lower()
+
+            if (other_title == link_lower or
+                other_title == link_no_ext or
+                other_stem == link_lower or
+                other_stem == link_no_ext or
+                other_id_no_ext == link_lower or
+                other_id_no_ext == link_no_ext):
                 resolved.append(other_note.id)
                 break
-    
+
     return resolved

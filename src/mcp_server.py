@@ -1338,17 +1338,28 @@ async def list_notes(
 def _load_note(note_path: str) -> NoteInfo:
     """Helper function to load a note and return NoteInfo."""
     path = Path(note_path)
-    
+    vault_root = None
+
     if not path.exists():
         for vault in settings.vaults:
             potential_path = vault / note_path
             if potential_path.exists():
                 path = potential_path
+                vault_root = vault
                 break
         else:
             raise FileNotFoundError(f"Note not found: {note_path}")
-    
-    note = parse_note(path)
+    else:
+        # Determine vault_root for existing absolute path
+        for vault in settings.vaults:
+            try:
+                path.relative_to(vault)
+                vault_root = vault
+                break
+            except ValueError:
+                continue
+
+    note = parse_note(path, vault_root=vault_root)
     
     return NoteInfo(
         id=note.id,
@@ -1402,31 +1413,42 @@ async def update_note_properties(
         
         def _update_note_properties_sync():
             path = Path(note_path)
-            
+            vault_root = None
+
             if not path.exists():
                 for vault in settings.vaults:
                     potential_path = vault / note_path
                     if potential_path.exists():
                         path = potential_path
+                        vault_root = vault
                         break
                 else:
                     raise FileNotFoundError(f"Note not found: {note_path}")
-            
+            else:
+                # Determine vault_root for existing absolute path
+                for vault in settings.vaults:
+                    try:
+                        path.relative_to(vault)
+                        vault_root = vault
+                        break
+                    except ValueError:
+                        continue
+
             with open(path, 'r', encoding='utf-8') as f:
                 post = frontmatter.load(f)
-            
+
             if merge:
                 post.metadata.update(properties)
             else:
                 post.metadata = properties
-            
+
             with open(path, 'w', encoding='utf-8') as f:
                 rendered = frontmatter.dumps(post)
                 if isinstance(rendered, bytes):
                     rendered = rendered.decode('utf-8')
                 f.write(rendered)
-            
-            note = parse_note(path)
+
+            note = parse_note(path, vault_root=vault_root)
             state.unified_store.upsert_note(note)
             
             return post.metadata
@@ -1637,9 +1659,9 @@ async def create_note(
             if isinstance(rendered, bytes):
                 rendered = rendered.decode('utf-8')
             f.write(rendered)
-        
+
         # Index the note
-        note = parse_note(note_path)
+        note = parse_note(note_path, vault_root=vault_root)
         state.unified_store.upsert_note(note)
         return note
     
@@ -1673,7 +1695,7 @@ async def create_note(
                 
                 # Re-index after enrichment
                 def _reindex_note():
-                    updated_note = parse_note(note_path)
+                    updated_note = parse_note(note_path, vault_root=vault_root)
                     state.unified_store.upsert_note(updated_note)
                     return updated_note
                 
@@ -1727,31 +1749,42 @@ async def add_content_to_note(
         
         def _add_content_sync():
             path = Path(note_path)
-            
+            vault_root = None
+
             if not path.exists():
                 for vault in settings.vaults:
                     potential_path = vault / note_path
                     if potential_path.exists():
                         path = potential_path
+                        vault_root = vault
                         break
                 else:
                     raise FileNotFoundError(f"Note not found: {note_path}")
-            
+            else:
+                # Determine vault_root for existing absolute path
+                for vault in settings.vaults:
+                    try:
+                        path.relative_to(vault)
+                        vault_root = vault
+                        break
+                    except ValueError:
+                        continue
+
             with open(path, 'r', encoding='utf-8') as f:
                 post = frontmatter.load(f)
-            
+
             if position == "start":
                 post.content = content + "\n\n" + post.content
             else:
                 post.content = post.content + "\n\n" + content
-            
+
             with open(path, 'w', encoding='utf-8') as f:
                 rendered = frontmatter.dumps(post)
                 if isinstance(rendered, bytes):
                     rendered = rendered.decode('utf-8')
                 f.write(rendered)
-            
-            note = parse_note(path)
+
+            note = parse_note(path, vault_root=vault_root)
             state.unified_store.upsert_note(note)
             
             return f"Content added to {note_path}"
@@ -1794,14 +1827,25 @@ async def update_note_section(
     import re
 
     path = Path(note_path)
+    vault_root = None
     if not path.exists():
         for vault in settings.vaults:
             potential_path = vault / note_path
             if potential_path.exists():
                 path = potential_path
+                vault_root = vault
                 break
         else:
             raise FileNotFoundError(f"Note not found: {note_path}")
+    else:
+        # Determine vault_root for existing absolute path
+        for vault in settings.vaults:
+            try:
+                path.relative_to(vault)
+                vault_root = vault
+                break
+            except ValueError:
+                continue
 
     def _update_section_sync():
         # Load note preserving frontmatter
@@ -1895,7 +1939,7 @@ async def update_note_section(
             f.write(rendered)
 
         # Re-index updated note
-        note = parse_note(path)
+        note = parse_note(path, vault_root=vault_root)
         state.unified_store.upsert_note(note)
 
         return {
@@ -1903,7 +1947,7 @@ async def update_note_section(
             "section": section_heading,
             "message": "Section content updated in-place"
         }
-    
+
     # Run the synchronous file operations in an executor
     result = await asyncio.to_thread(_update_section_sync)
     return result
@@ -2364,7 +2408,7 @@ async def enrich_notes(
             except ImportError:
                 from .fs_indexer import discover_files
             all_paths = [
-                p for p in discover_files(settings.vaults, settings.supported_extensions)
+                p for _, p in discover_files(settings.vaults, settings.supported_extensions)
                 if not is_protected_test_content(p)
             ]
             

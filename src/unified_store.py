@@ -265,6 +265,22 @@ class UnifiedStore(BaseModel):
                     pass
             return False
 
+        def embed_query(self, input) -> List[List[float]]:
+            """Embed query text(s) for ChromaDB query operations.
+
+            Note: ChromaDB passes a list of strings and expects List[List[float]] back.
+            """
+            # Handle both string and list inputs
+            if isinstance(input, str):
+                texts = [input]
+            else:
+                texts = input
+            return self(texts)
+
+        def embed_documents(self, input: List[str]) -> List[List[float]]:
+            """Embed a list of documents for ChromaDB indexing operations."""
+            return self(input)
+
     def _record_warning(self, warning: str) -> None:
         self._warnings.append(warning)
 
@@ -555,9 +571,9 @@ class UnifiedStore(BaseModel):
         
         # First pass: collect all notes for relationship resolution
         all_notes = {}
-        for path in discover_files(vaults, settings.supported_extensions):
+        for vault_root, path in discover_files(vaults, settings.supported_extensions):
             try:
-                note = parse_note(path)
+                note = parse_note(path, vault_root=vault_root)
                 all_notes[note.id] = note
             except Exception:
                 logger.exception("Error parsing %s", path)
@@ -1369,7 +1385,7 @@ class UnifiedStore(BaseModel):
                     
                     links_value = metadata.get('links_to', '')
                     links_to = self._parse_delimited_string(str(links_value) if links_value is not None else "")
-                links += len(links_to)
+                    links += len(links_to)
             
             return {
                 "notes": len(notes),
